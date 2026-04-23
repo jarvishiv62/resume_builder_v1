@@ -1,0 +1,124 @@
+
+# ─── Networks ──────────────────────────────────────────────────────────────────
+networks:
+  resume_net:
+    driver: bridge
+
+# ─── Volumes ───────────────────────────────────────────────────────────────────
+volumes:
+  mysql_data:
+
+services:
+
+  # ─── MySQL ────────────────────────────────────────────────────────────────────
+  mysql:
+    image: mysql:8.0
+    container_name: resume_mysql
+    restart: unless-stopped
+    environment:
+      MYSQL_ROOT_PASSWORD: secret
+      MYSQL_DATABASE: resume_optimizer
+      MYSQL_USER: resume_user
+      MYSQL_PASSWORD: secret
+    ports:
+      - "3306:3306"
+    volumes:
+      - mysql_data:/var/lib/mysql
+    networks:
+      - resume_net
+    healthcheck:
+      test: ["CMD", "mysqladmin", "ping", "-h", "localhost", "-u", "root", "-psecret"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  # ─── Laravel Backend ──────────────────────────────────────────────────────────
+  laravel:
+    build:
+      context: ./laravel-backend
+      dockerfile: Dockerfile
+    container_name: resume_laravel
+    restart: unless-stopped
+    depends_on:
+      mysql:
+        condition: service_healthy
+      python-nlp:
+        condition: service_healthy
+    environment:
+      APP_ENV: local
+      APP_DEBUG: "true"
+      APP_URL: http://localhost:8000
+      DB_CONNECTION: mysql
+      DB_HOST: mysql
+      DB_PORT: 3306
+      DB_DATABASE: resume_optimizer
+      DB_USERNAME: resume_user
+      DB_PASSWORD: secret
+      PYTHON_NLP_URL: http://python-nlp:8001
+      DEFAULT_OPTIMIZATION_MODE: non-ai
+      GROK_API_KEY: ${GROK_API_KEY:-}
+      GROK_API_URL: https://api.x.ai/v1/chat/completions
+      GROK_MODEL: grok-3-latest
+      GEMINI_API_KEY: ${GEMINI_API_KEY:-}
+      GEMINI_API_URL: https://generativelanguage.googleapis.com/v1beta/models/gemini-2.0-flash:generateContent
+      SANCTUM_STATEFUL_DOMAINS: localhost:3000
+      FRONTEND_URL: http://localhost:3000
+      SESSION_DOMAIN: localhost
+      CACHE_DRIVER: file
+      QUEUE_CONNECTION: sync
+    ports:
+      - "8000:8000"
+    volumes:
+      - ./laravel-backend:/var/www/html
+      # Exclude vendor from bind-mount to prevent host OS conflicts
+      - /var/www/html/vendor
+    networks:
+      - resume_net
+    # Run migrations on startup, then start server
+    command: >
+      sh -c "
+        echo 'Waiting for DB...' &&
+        php artisan migrate --force --no-interaction &&
+        php artisan config:clear &&
+        php artisan serve --host=0.0.0.0 --port=8000
+      "
+
+  # ─── Python FastAPI NLP Microservice ─────────────────────────────────────────
+  python-nlp:
+    build:
+      context: ./python-nlp
+      dockerfile: Dockerfile
+    container_name: resume_python_nlp
+    restart: unless-stopped
+    ports:
+      - "8001:8001"
+    networks:
+      - resume_net
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:8001/health"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 30s
+
+  # ─── Next.js Frontend ─────────────────────────────────────────────────────────
+  nextjs:
+    build:
+      context: ./nextjs-frontend
+      dockerfile: Dockerfile
+    container_name: resume_nextjs
+    restart: unless-stopped
+    depends_on:
+      - laravel
+    environment:
+      NEXT_PUBLIC_API_URL: http://localhost:8000/api
+      # Internal container-to-container URL (for server-side Next.js requests)
+      INTERNAL_API_URL: http://laravel:8000/api
+    ports:
+      - "3000:3000"
+    volumes:
+      - ./nextjs-frontend:/app
+      - /app/node_modules
+      - /app/.next
+    networks:
+      - resume_net

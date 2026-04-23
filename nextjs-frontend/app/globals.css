@@ -1,0 +1,57 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+:root {
+  --bg-primary:    #0f1117;
+  --bg-secondary:  #1a1d27;
+  --bg-panel:      #1e2130;
+  --border:        #2e3347;
+  --text-primary:  #e8eaf0;
+  --text-muted:    #8b90a7;
+  --accent-blue:   #4f8ef7;
+  --accent-green:  #3ecf8e;
+  --accent-orange: #f97316;
+  --accent-red:    #ef4444;
+  --accent-purple: #a855f7;
+}
+
+* {
+  box-sizing: border-box;
+  margin: 0;
+  padding: 0;
+}
+
+body {
+  background-color: var(--bg-primary);
+  color: var(--text-primary);
+  font-family: 'Inter', sans-serif;
+  min-height: 100vh;
+}
+
+/* Monaco editor container */
+.monaco-wrapper {
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  overflow: hidden;
+}
+
+/* Custom scrollbars */
+::-webkit-scrollbar       { width: 6px; height: 6px; }
+::-webkit-scrollbar-track  { background: var(--bg-secondary); }
+::-webkit-scrollbar-thumb  { background: var(--border); border-radius: 3px; }
+::-webkit-scrollbar-thumb:hover { background: var(--text-muted); }
+
+/* Diff highlight classes */
+.diff-added   { background-color: rgba(62, 207, 142, 0.12); border-left: 3px solid var(--accent-green); }
+.diff-removed { background-color: rgba(239, 68, 68, 0.10);  border-left: 3px solid var(--accent-red);   }
+
+/* ATS score ring animation */
+@keyframes score-in {
+  from { stroke-dashoffset: 283; }
+  to   { stroke-dashoffset: var(--target-offset); }
+}
+
+.ats-ring circle.progress {
+  animation: score-in 1.2s ease-out forwards;
+}
