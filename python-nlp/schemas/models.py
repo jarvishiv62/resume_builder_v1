@@ -1,55 +1,56 @@
-"""
-Pydantic schemas for all FastAPI request/response models.
-"""
-
-from typing import List, Optional
+"""Pydantic schemas for all FastAPI endpoints."""
+from typing import List, Optional, Dict, Any
 from pydantic import BaseModel, Field
 
-
-# ─── Health ──────────────────────────────────────────────────────────────────
 
 class HealthResponse(BaseModel):
     status: str
     service: str
 
-
-# ─── Keyword Extraction ──────────────────────────────────────────────────────
-
 class KeywordExtractionRequest(BaseModel):
-    text: str = Field(..., min_length=20, description="Job description text")
+    text: str = Field(..., min_length=20)
     max_keywords: int = Field(default=40, ge=5, le=100)
-
 
 class KeywordExtractionResponse(BaseModel):
     keywords: List[str]
     count: int
 
-
-# ─── LaTeX Parser ────────────────────────────────────────────────────────────
-
 class LatexParseRequest(BaseModel):
-    latex_content: str = Field(..., min_length=50, description="Raw LaTeX resume string")
-
+    latex_content: str = Field(..., min_length=50)
 
 class LatexParseResponse(BaseModel):
-    sections: dict = Field(description="Section name → raw LaTeX content")
-    plain_text_by_section: dict = Field(description="Section name → plain text")
-    merged_plain_text: str = Field(description="All sections merged into a single plain text string")
-
-
-# ─── ATS Score ───────────────────────────────────────────────────────────────
+    sections: Dict[str, str]
+    plain_text_by_section: Dict[str, str]
+    merged_plain_text: str
 
 class ATSScoreRequest(BaseModel):
-    resume_text: str = Field(..., description="Plain text extracted from resume (all sections merged)")
-    jd_text: str = Field(..., description="Raw job description text")
-    jd_keywords: Optional[List[str]] = Field(
-        default=None,
-        description="Pre-extracted JD keywords. If omitted, will be extracted automatically."
-    )
-
+    resume_text: str
+    jd_text: str
+    jd_keywords: Optional[List[str]] = None
 
 class ATSScoreResponse(BaseModel):
-    score: int = Field(description="ATS match score 0–100")
+    score: int
+    keyword_score: int
     matched_keywords: List[str]
     missing_keywords: List[str]
     total_jd_keywords: int
+    breakdown: Dict[str, Any] = {}
+
+class DeepOptimizeRequest(BaseModel):
+    latex_content: str = Field(..., min_length=100)
+    job_description: str = Field(..., min_length=50)
+
+class DeepOptimizeResponse(BaseModel):
+    mode_used: str
+    ats_score: int
+    ats_score_before: int
+    ats_score_delta: int
+    keywords: Dict[str, List[str]]
+    breakdown: Dict[str, Any]
+    section_scores: Dict[str, Any]
+    skill_gap: Dict[str, Any]
+    bullet_analyses: List[Dict[str, Any]]
+    suggestions: List[Dict[str, Any]]
+    optimized_latex: str
+    pass_rate: Dict[str, Any]
+    job_title_confidence: Dict[str, Any]

@@ -1,22 +1,15 @@
 """
-Keyword extraction service using TF-IDF and RAKE algorithms.
-Merges results from both methods and deduplicates.
+Keyword extractor — upgraded with spaCy NER + bigrams.
+Falls back to pure-Python RAKE+TF-IDF if spaCy model is unavailable.
 """
 
 import re
 import math
-import string
 from typing import List, Dict
 from collections import Counter
 
 
 class KeywordExtractor:
-    """
-    Extracts ranked keywords from job description text using:
-    1. RAKE (Rapid Automatic Keyword Extraction) — phrase-level
-    2. TF-IDF single word scoring — term frequency weighted
-    Results are merged, deduplicated, and ranked.
-    """
 
     STOP_WORDS = {
         "a","an","the","and","or","but","in","on","at","to","for","of","with",
@@ -37,152 +30,132 @@ class KeywordExtractor:
         "including","provide","ensure","support","manage","develop","using",
         "new","use","used","well","good","great","strong","ability","skills",
         "knowledge","understanding","experience","preferred","required",
-        "excellent","effective","efficient","proven","demonstrated","ability",
+        "excellent","effective","efficient","proven","demonstrated",
         "collaborate","communicate","build","create","implement",
+        "plus","year","years","minimum","least","must","nice",
+        "like","love","join","member","working","day","time","full","part",
     }
 
+    def __init__(self):
+        self.nlp = self._load_spacy()
+
+    def _load_spacy(self):
+        try:
+            import spacy
+            try:
+                return spacy.load("en_core_web_sm")
+            except OSError:
+                import subprocess, sys
+                subprocess.run(
+                    [sys.executable, "-m", "spacy", "download", "en_core_web_sm"],
+                    check=True, capture_output=True
+                )
+                return spacy.load("en_core_web_sm")
+        except Exception:
+            return None
+
     def extract(self, text: str, max_keywords: int = 40) -> List[str]:
-        """
-        Extract up to max_keywords keywords from text.
-        Returns a list ranked by importance score.
-        """
         normalized = self._normalize(text)
+        all_kws: Dict[str, float] = {}
 
-        rake_keywords  = self._rake_extract(normalized)
-        tfidf_keywords = self._tfidf_extract(normalized)
+        if self.nlp:
+            for kw, score in self._spacy_extract(text).items():
+                all_kws[kw] = all_kws.get(kw, 0) + score * 1.5
 
-        # Merge: RAKE phrases take priority, fill remaining slots with TF-IDF words
-        merged = self._merge_keywords(rake_keywords, tfidf_keywords, max_keywords)
+        for kw, score in self._rake_extract(normalized).items():
+            all_kws[kw] = all_kws.get(kw, 0) + score
 
-        # Restore original casing from the source text
-        return self._restore_casing(merged, text)
+        for kw, score in self._tfidf_extract(normalized).items():
+            all_kws[kw] = all_kws.get(kw, 0) + score * 0.8
+
+        for kw, score in self._bigram_extract(normalized).items():
+            all_kws[kw] = all_kws.get(kw, 0) + score * 1.2
+
+        sorted_kws = sorted(all_kws.items(), key=lambda x: x[1], reverse=True)
+        top = [kw for kw, _ in sorted_kws[:max_keywords]]
+        return self._restore_casing(top, text)
+
+    def _spacy_extract(self, text: str) -> Dict[str, float]:
+        doc = self.nlp(text)
+        found: Dict[str, float] = {}
+        for ent in doc.ents:
+            if ent.label_ in ("ORG", "PRODUCT", "GPE", "WORK_OF_ART"):
+                kw = ent.text.strip().lower()
+                if len(kw) >= 2 and kw not in self.STOP_WORDS:
+                    found[kw] = found.get(kw, 0) + 3.0
+        for chunk in doc.noun_chunks:
+            kw = chunk.text.strip().lower()
+            words = kw.split()
+            if 1 <= len(words) <= 3 and not all(w in self.STOP_WORDS for w in words):
+                found[kw] = found.get(kw, 0) + 1.5
+        return found
 
     def _normalize(self, text: str) -> str:
-        """Lowercase, remove special chars, normalize whitespace."""
         text = text.lower()
         text = re.sub(r'[^\w\s\+\#\-\.]', ' ', text)
         text = re.sub(r'\s+', ' ', text).strip()
         return text
 
     def _rake_extract(self, text: str) -> Dict[str, float]:
-        """
-        Simplified RAKE:
-        1. Split text into candidate phrases using stop words as delimiters.
-        2. Score each phrase = sum(word_degrees) / sum(word_frequencies).
-        Returns dict: phrase → score (descending score = higher importance).
-        """
-        # Split on stop words and punctuation to get candidate phrases
         stop_pattern = r'\b(?:' + '|'.join(re.escape(w) for w in self.STOP_WORDS) + r')\b'
         candidates = re.split(stop_pattern, text)
-
-        word_freq:   Dict[str, int]   = Counter()
+        word_freq: Dict[str, int] = Counter()
         word_degree: Dict[str, float] = {}
-
         phrases = []
         for candidate in candidates:
             words = [w.strip() for w in candidate.split() if w.strip() and len(w.strip()) >= 2]
-            if not words:
-                continue
-            phrase = ' '.join(words)
-            if len(phrase) < 2 or len(words) > 5:
+            if not words or len(words) > 5:
                 continue
             phrases.append(words)
             for word in words:
-                word_freq[word]   = word_freq.get(word, 0) + 1
+                word_freq[word] = word_freq.get(word, 0) + 1
                 word_degree[word] = word_degree.get(word, 0) + len(words)
-
-        # Score phrases
         phrase_scores: Dict[str, float] = {}
         for words in phrases:
             phrase = ' '.join(words)
-            score = sum(
-                word_degree.get(w, 0) / max(word_freq.get(w, 1), 1)
-                for w in words
-            )
-            # Boost multi-word tech phrases (e.g. "machine learning", "ci/cd")
+            score  = sum(word_degree.get(w,0) / max(word_freq.get(w,1),1) for w in words)
             if len(words) > 1:
                 score *= 1.3
             phrase_scores[phrase] = max(phrase_scores.get(phrase, 0), score)
-
         return phrase_scores
 
     def _tfidf_extract(self, text: str) -> Dict[str, float]:
-        """
-        TF-IDF on the single document:
-        Since we only have one document, we use term frequency (TF) weighted by
-        IDF approximated from term length and uniqueness — a practical heuristic.
-        """
-        words = text.split()
-        filtered = [
-            w for w in words
-            if w not in self.STOP_WORDS
-            and len(w) >= 3
-            and not w.isdigit()
-            and re.match(r'^[a-z][a-z0-9+#.\-]*$', w)
-        ]
-
-        freq = Counter(filtered)
+        words    = text.split()
+        filtered = [w for w in words if w not in self.STOP_WORDS and len(w) >= 3
+                    and not w.isdigit() and re.match(r'^[a-z][a-z0-9+#.\-]*$', w)]
+        freq  = Counter(filtered)
         total = len(filtered) or 1
+        return {word: (count/total) * math.log(1 + len(word)) for word, count in freq.items()}
 
-        # Score = TF * log(word_length) * 1 / (rank_penalty)
-        # Longer, less-common terms score higher
-        scored = {}
-        for word, count in freq.items():
-            tf  = count / total
-            idf = math.log(1 + len(word))  # Approx IDF via word length
-            scored[word] = tf * idf
-
-        return scored
-
-    def _merge_keywords(
-        self,
-        rake_scores:  Dict[str, float],
-        tfidf_scores: Dict[str, float],
-        max_keywords: int,
-    ) -> List[str]:
-        """
-        Combine RAKE and TF-IDF results.
-        RAKE multi-word phrases take slots first; TF-IDF fills remaining slots.
-        Deduplicates: if a word is already contained in a RAKE phrase, skip it.
-        """
-        # Sort RAKE by score descending
-        sorted_rake  = sorted(rake_scores.items(),  key=lambda x: x[1], reverse=True)
-        sorted_tfidf = sorted(tfidf_scores.items(), key=lambda x: x[1], reverse=True)
-
-        seen_words: set = set()
-        result:     List[str] = []
-
-        # Phase 1: RAKE phrases (prefer multi-word)
-        for phrase, _ in sorted_rake:
-            if len(result) >= max_keywords:
-                break
-            words = set(phrase.split())
-            if words & seen_words:
-                continue  # Skip if phrase overlaps heavily with seen words
-            result.append(phrase)
-            seen_words.update(words)
-
-        # Phase 2: TF-IDF single words not already covered
-        for word, _ in sorted_tfidf:
-            if len(result) >= max_keywords:
-                break
-            if word not in seen_words:
-                result.append(word)
-                seen_words.add(word)
-
-        return result[:max_keywords]
+    def _bigram_extract(self, text: str) -> Dict[str, float]:
+        patterns = [
+            r'\b(machine learning|deep learning|natural language|computer vision)\b',
+            r'\b(ci[/\s]cd|continuous integration|continuous deployment|continuous delivery)\b',
+            r'\b(rest(?:ful)? api|graphql api|web api)\b',
+            r'\b(unit test(?:ing)?|integration test(?:ing)?|end.to.end)\b',
+            r'\b(data pipeline|data warehouse|data engineer(?:ing)?)\b',
+            r'\b(cloud native|cloud infrastructure|cloud platform)\b',
+            r'\b(version control|source control)\b',
+            r'\b(agile method(?:ology)?|scrum master|sprint planning)\b',
+            r'\b(test driven|behavior driven|domain driven)\b',
+            r'\b(system design|software architecture)\b',
+            r'\b(code review|pull request|peer review)\b',
+            r'\b(high availability|fault tolerant|distributed system)\b',
+            r'\b(load balancer|load balanc(?:ing)?)\b',
+            r'\b(object oriented|functional programming)\b',
+            r'\b(sql (?:queries|query|database)|nosql database)\b',
+        ]
+        found: Dict[str, float] = {}
+        for pattern in patterns:
+            for match in re.finditer(pattern, text, re.IGNORECASE):
+                kw = match.group(0).lower().strip()
+                found[kw] = found.get(kw, 0) + 4.0
+        return found
 
     def _restore_casing(self, keywords: List[str], original_text: str) -> List[str]:
-        """
-        Try to match each keyword back to original text casing.
-        Handles acronyms (AWS, CI/CD) and proper nouns (React, TypeScript).
-        """
         restored = []
         for kw in keywords:
             pattern = re.compile(r'\b' + re.escape(kw) + r'\b', re.IGNORECASE)
-            match = pattern.search(original_text)
-            if match:
-                restored.append(match.group(0))
-            else:
-                restored.append(kw)
+            match   = pattern.search(original_text)
+            restored.append(match.group(0) if match else kw)
         return restored

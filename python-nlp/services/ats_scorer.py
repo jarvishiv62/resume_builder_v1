@@ -1,83 +1,92 @@
 """
-ATS (Applicant Tracking System) match score calculator.
+Deep ATS Scorer — multi-signal scoring engine.
 
-Algorithm:
-1. Normalize both resume and JD text.
-2. For each JD keyword, check exact match + partial stem match in resume.
-3. Score = matched / total * 100, capped at 100.
+Signals used (weighted):
+  1. Keyword match (exact + synonym + phrase)  — 35%
+  2. Skill category coverage                   — 25%
+  3. Bullet quality score                      — 20%
+  4. Section completeness                      — 20%
 """
 
-import re
-from typing import List, Dict
+from services.synonym_expander import DeepMatcher
 
 
 class ATSScorer:
 
+    WEIGHTS = {
+        "keyword":  0.35,
+        "skill":    0.25,
+        "bullet":   0.20,
+        "section":  0.20,
+    }
+
+    def __init__(self):
+        self.deep_matcher = DeepMatcher()
+
     def score(
         self,
-        resume_text: str,
-        jd_text:     str,
-        jd_keywords: List[str],
+        resume_text:     str,
+        jd_text:         str,
+        jd_keywords:     list,
+        skill_score:     int  = 0,
+        bullet_analyses: list = None,
+        section_scores:  dict = None,
     ) -> dict:
-        """
-        Return score dict: { score, matched_keywords, missing_keywords, total_jd_keywords }
-        """
-        resume_lower = resume_text.lower()
-        matched:  List[str] = []
-        missing:  List[str] = []
+        bullet_analyses = bullet_analyses or []
+        section_scores  = section_scores  or {}
 
-        for keyword in jd_keywords:
-            kw_lower = keyword.lower().strip()
+        # Signal 1: Keyword
+        kw_results    = self.deep_matcher.match_keywords(resume_text, jd_keywords)
+        matched       = [kw for kw, r in kw_results.items() if r["matched"]]
+        missing       = [kw for kw, r in kw_results.items() if not r["matched"]]
+        keyword_score = int((len(matched) / max(len(jd_keywords), 1)) * 100)
 
-            if not kw_lower:
-                continue
+        match_types = {"exact": 0, "phrase": 0, "synonym": 0, "stem": 0}
+        for r in kw_results.values():
+            if r["matched"]:
+                match_types[r.get("match_type", "exact")] += 1
 
-            # Check 1: exact match
-            if kw_lower in resume_lower:
-                matched.append(keyword)
-                continue
+        # Signal 2: Skill
+        skill_signal = skill_score
 
-            # Check 2: partial stem match (e.g. "TypeScripts" matches "TypeScript")
-            if self._stem_match(kw_lower, resume_lower):
-                matched.append(keyword)
-                continue
+        # Signal 3: Bullet quality
+        if bullet_analyses:
+            total   = len(bullet_analyses)
+            clean   = sum(1 for b in bullet_analyses if not b.get("issues"))
+            metrics = sum(1 for b in bullet_analyses if b.get("has_metric", False))
+            bullet_signal = int((clean / total) * 60 + (metrics / total) * 40)
+        else:
+            bullet_signal = 50
 
-            # Check 3: all words of a phrase are present individually
-            if ' ' in kw_lower:
-                words = kw_lower.split()
-                if all(w in resume_lower for w in words if len(w) > 2):
-                    matched.append(keyword)
-                    continue
+        # Signal 4: Section completeness
+        if section_scores:
+            section_signal = int(
+                sum(v.get("score", 0) for v in section_scores.values()) /
+                max(len(section_scores), 1)
+            )
+        else:
+            section_signal = 50
 
-            missing.append(keyword)
-
-        total = len(jd_keywords)
-        raw_score = int((len(matched) / total) * 100) if total > 0 else 0
-        final_score = min(raw_score, 100)
+        composite = int(
+            keyword_score  * self.WEIGHTS["keyword"] +
+            skill_signal   * self.WEIGHTS["skill"]   +
+            bullet_signal  * self.WEIGHTS["bullet"]  +
+            section_signal * self.WEIGHTS["section"]
+        )
+        composite = min(100, max(0, composite))
 
         return {
-            'score':             final_score,
-            'matched_keywords':  matched,
-            'missing_keywords':  missing,
-            'total_jd_keywords': total,
+            "score":             composite,
+            "keyword_score":     keyword_score,
+            "matched_keywords":  matched,
+            "missing_keywords":  missing,
+            "total_jd_keywords": len(jd_keywords),
+            "breakdown": {
+                "keyword_score": keyword_score,
+                "skill_score":   skill_signal,
+                "bullet_score":  bullet_signal,
+                "section_score": section_signal,
+                "match_types":   match_types,
+                "weights":       self.WEIGHTS,
+            },
         }
-
-    def _stem_match(self, keyword: str, text: str) -> bool:
-        """
-        Check if a stemmed version of the keyword is found in text.
-        Simple suffix stripping (no NLTK dependency needed).
-        """
-        # Strip common suffixes
-        suffixes = ['ing', 'tion', 'ed', 'er', 'ly', 's', 'es', 'ment', 'al']
-        stem = keyword
-        for suffix in suffixes:
-            if keyword.endswith(suffix) and len(keyword) - len(suffix) >= 4:
-                stem = keyword[: -len(suffix)]
-                break
-
-        if stem != keyword and stem in text:
-            return True
-
-        # Also try the keyword as a word boundary match
-        pattern = re.compile(r'\b' + re.escape(keyword[:max(4, len(keyword)-2)]), re.IGNORECASE)
-        return bool(pattern.search(text))

@@ -90,21 +90,35 @@ SYSTEM;
     private function buildUserPrompt(ResumeData $resumeData, JDData $jdData): string
     {
         $keywords = $jdData->keywordsString();
+        $resumeText = $resumeData->mergedPlainText();
 
         return <<<PROMPT
 Keywords: {$keywords}
 
-Provide ATS analysis in JSON format:
+Resume Text: {$resumeText}
+
+TASK: Optimize this resume for the job description above.
+
+Requirements:
+1. Add missing keywords naturally
+2. Improve bullet points with action verbs and metrics
+3. Ensure ATS compatibility
+4. Keep professional tone
+
+Return ONLY this JSON format (no markdown):
 {
-  "ats_score": 85,
+  "ats_score": 90,
   "matched_keywords": ["skill1", "skill2"],
   "missing_keywords": ["skill3", "skill4"],
   "suggestions": [
-    "Add missing keywords",
-    "Quantify achievements",
-    "Use action verbs"
+    {
+      "type": "Rewrite",
+      "section": "Experience",
+      "original": "original bullet",
+      "suggested": "improved bullet with metrics"
+    }
   ],
-  "optimized_latex": ""
+  "optimized_latex": "complete optimized latex resume here"
 }
 PROMPT;
     }
